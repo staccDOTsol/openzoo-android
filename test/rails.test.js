@@ -149,6 +149,19 @@ check("chat spill is Claude-CLI style: prefix bind + tail, never full+header", (
   assert.doesNotMatch(spill, /function spawn|PING:|childKickoff|worktree/);
 });
 
+check("cloud Agent door is zoo.openzoo.fun /api/ide/session; OCC may stay unused", () => {
+  const ide = require("../www/app/js/ide.js");
+  const occ = require("../www/app/js/occ.js");
+  assert.strictEqual(ide.IDE_ORIGIN, R.OCC_ORIGIN);
+  assert.strictEqual(ide.IDE_ORIGIN, "https://zoo.openzoo.fun");
+  assert.strictEqual(ide.SESSION, "/api/ide/session");
+  assert.strictEqual(R.IDE_SESSION, "/api/ide/session");
+  assert.doesNotMatch(ide.SESSION, /\/api\/occ|\/occ\//);
+  assert.ok(ide.isUsableKey("oz_sub_live_key"));
+  assert.ok(!ide.isUsableKey("openzoo"));
+  assert.strictEqual(occ.SESSIONS, "/occ/sessions");
+});
+
 check("no @solana/web3.js dependency and no :8402", () => {
   const joined = [
     "www/index.html",
@@ -159,6 +172,9 @@ check("no @solana/web3.js dependency and no :8402", () => {
     "www/app/js/bind.js",
     "www/app/js/spill.js",
     "www/app/js/race.js",
+    "www/app/js/occ.js",
+    "www/app/js/ide.js",
+    "www/js/agent-host.js",
     "www/js/clipboard.js",
     "www/js/billing.js",
   ].map(read).join("\n");
@@ -185,6 +201,12 @@ check("UI never shows context ids, /v1/bind, hashes, or wallet chrome", () => {
   assert.match(html, /placeholder="Auto"/);
   assert.match(html, /value="auto" selected/);
   assert.match(html, /value="openzoo\/auto"/);
+  assert.match(html, /id="modeToggle"/);
+  assert.match(html, /id="modeChat"/);
+  assert.match(html, /id="modeAgent"/);
+  assert.match(html, />Chat</);
+  assert.match(html, />Agent</);
+  assert.doesNotMatch(html, /\/api\/occ|\/occ\/sessions\/:id\/goal|ANTHROPIC_API_KEY|node-pty/);
   assert.match(html, /#headerNewBtn\s*\{[\s\S]*?display:\s*inline-flex/);
   assert.doesNotMatch(html, /id="headerNewBtn"[^>]*class="dial"/);
   assert.doesNotMatch(html, /#headerNewBtn\s*\{\s*display:\s*none/);
@@ -207,6 +229,9 @@ check("Cordova entry is the Play paywall, then iframe chat — not a wallet shel
   assert.doesNotMatch(chat, /<script[^>]+(wallet|solana|wrap|nacl|pay402|clipboard)/i);
   assert.match(chat, /id="headerNewBtn"/);
   assert.match(chat, /id="sideNewBtn"/);
+  assert.match(chat, /id="modeToggle"/);
+  assert.match(chat, /js\/ide\.js/);
+  assert.match(chat, /id="agentFrame"/);
 });
 
 check("dark launch loader stays up until chrome-ready, not models or Play", () => {

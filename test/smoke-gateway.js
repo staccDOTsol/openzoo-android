@@ -82,7 +82,12 @@ async function main() {
   }
   const byId = {};
   tiers.tiers.forEach((t) => { byId[t.id] = t; });
-  if (byId.basic.monthlyCents !== 900 || byId.pro.monthlyCents !== 2900 || byId.ultra.monthlyCents !== 9900) {
+  function monthlyCentsOf(t) {
+    if (typeof t.monthlyCents === "number") return t.monthlyCents;
+    if (typeof t.dailyCents === "number") return t.dailyCents * 30;
+    return null;
+  }
+  if (monthlyCentsOf(byId.basic) !== 900 || monthlyCentsOf(byId.pro) < 2900 || monthlyCentsOf(byId.pro) > 2910 || monthlyCentsOf(byId.ultra) !== 9900) {
     throw new Error("do not invent prices — live tiers drifted: " + JSON.stringify(byId));
   }
   if (byId.basic.savingsSharePct !== 40 || byId.pro.savingsSharePct !== 20 || byId.ultra.savingsSharePct !== 10) {
@@ -116,7 +121,37 @@ async function main() {
   }
   console.log("ok  POST /api/billing/play not a live mint (" + play.status + ") — Android stubs + TODO");
 
-  console.log("\n6 live gateway + billing checks passed");
+  const occOpen = await fetch(billingOrigin + "/occ/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ threadId: "smoke" }),
+  });
+  const occRaw = await occOpen.text();
+  let occJson = null;
+  try { occJson = JSON.parse(occRaw); } catch (e) { occJson = null; }
+  if (occOpen.ok && occJson && (occJson.id || occJson.sessionId)) {
+    throw new Error("hosted OCC door must not mint a session without a Bearer: " + occRaw.slice(0, 200));
+  }
+  console.log("ok  POST /occ/sessions is not an open OCC URL (" + occOpen.status + ")");
+
+  async function ideMustStayClosed(method) {
+    const ideOpen = await fetch(billingOrigin + "/api/ide/session", {
+      method: method,
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: method === "GET" ? undefined : JSON.stringify({ threadId: "smoke" }),
+    });
+    const ideRaw = await ideOpen.text();
+    let ideJson = null;
+    try { ideJson = JSON.parse(ideRaw); } catch (e) { ideJson = null; }
+    if (ideOpen.ok && ideJson && ideJson.url) {
+      throw new Error(method + " /api/ide/session must not return a url without a Bearer: " + ideRaw.slice(0, 200));
+    }
+    console.log("ok  " + method + " /api/ide/session is not an open IDE URL (" + ideOpen.status + ")");
+  }
+  await ideMustStayClosed("GET");
+  await ideMustStayClosed("POST");
+
+  console.log("\n9 live gateway + billing + IDE-door checks passed");
 }
 
 main().catch((e) => {

@@ -6,6 +6,7 @@
   var B = window.OpenZooBind;
   var S = window.OpenZooSpill;
   var C = window.OpenZooRace;
+  var I = window.OpenZooIde;
   var $ = function (id) { return document.getElementById(id); };
   var STORE = "openzoo.android.grokui.v1";
   var PALETTE = ["#e91e8c", "#34c759", "#ff9500", "#5e5ce6", "#ff3b30", "#0a84ff", "#00c7be"];
@@ -23,6 +24,10 @@
     if (!t.tier) t.tier = "auto";
     if (typeof t.race !== "number") t.race = C ? C.DEFAULT_N : 4;
     if (typeof t.raceNeed !== "number") t.raceNeed = C ? C.DEFAULT_NEED : 2;
+    if (!t.runMode) t.runMode = "chat";
+    if (!t.occSession) t.occSession = null;
+    if (!t.ideSession) t.ideSession = null;
+    if (t.goalSet == null) t.goalSet = false;
     return t;
   });
   var activeId = saved.activeId || null;
@@ -74,6 +79,10 @@
       spent: 0,
       direct: 0,
       calls: 0,
+      runMode: I ? I.defaultRunMode(hasAgentKey()) : "chat",
+      occSession: null,
+      ideSession: null,
+      goalSet: false,
       updatedAt: Date.now(),
     };
     threads.unshift(t);
@@ -184,8 +193,11 @@
     if (t && $("raceSel") && C) $("raceSel").value = C.formatRaceDial({ k: t.raceNeed, n: t.race });
     syncDials();
     renderHud();
+    applyAgentMode(threadMode(t) === "agent");
+    if (t && threadMode(t) === "agent") openAgentIde(t);
+    else clearAgentFrame();
     if (!t || !t.messages.length) {
-      bubble("welcome — Auto lets the server pick a model. pick a band and race a few if you want, attach notes, and say anything. this phone app cannot run, write, read, or serve local files. calls use your Play subscription key.", false);
+      bubble(welcomeCopy(t), false);
     } else {
       t.messages.forEach(function (m) {
         bubble(m.content, m.role === "user", m.meta || "");
@@ -398,6 +410,10 @@
 
   function addItems(files) {
     var t = ensureThread();
+    if (threadMode(t) === "agent") {
+      setStatus("Agent is cloud code-server + Cline. Attach files inside the IDE.");
+      return Promise.resolve();
+    }
     var jobs = [];
     Array.prototype.forEach.call(files || [], function (f) {
       if (!B.looksText(f.name, f.type)) return;
@@ -413,10 +429,161 @@
     });
   }
 
+  function currentKey() {
+    return R.getSubscriptionKey ? R.getSubscriptionKey() : null;
+  }
+
+  function hasAgentKey() {
+    return !!(I && I.isUsableKey(currentKey()));
+  }
+
+  function threadMode(t) {
+    return I ? I.normalizeRunMode(t && t.runMode) : "chat";
+  }
+
+  function welcomeCopy(t) {
+    if (threadMode(t) === "agent") {
+      return "welcome — Agent is cloud code-server + Cline. needs a Play subscription key. Chat is still one tap away.";
+    }
+    return "welcome — Auto lets the server pick a model. pick a band and race a few if you want, attach notes, and say anything. this phone app cannot run, write, read, or serve local files. calls use your Play subscription key.";
+  }
+
+  function setIdeStatus(msg) {
+    var el = $("ideStatus");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.classList.toggle("show", !!msg);
+  }
+
+  function hasParentHost() {
+    return !!(window.parent && window.parent !== window);
+  }
+
+  function postAgent(type, extra) {
+    if (!hasParentHost()) return;
+    var msg = Object.assign({ type: type }, extra || {});
+    window.parent.postMessage(msg, "*");
+  }
+
+  function clearAgentFrame() {
+    postAgent("openzoo-agent-close");
+    if (window.OpenZooAgentHost) window.OpenZooAgentHost.close();
+    var frame = $("agentFrame");
+    if (frame) {
+      frame.hidden = true;
+      frame.classList.remove("show");
+      frame.removeAttribute("src");
+      try { frame.src = "about:blank"; } catch (e) { /* ignore */ }
+    }
+  }
+
+  function loadAgentFrame(session) {
+    var src = I && I.frameSrc(session);
+    if (!src) {
+      clearAgentFrame();
+      return false;
+    }
+    setIdeStatus("");
+    if (hasParentHost()) {
+      var local = $("agentFrame");
+      if (local) {
+        local.hidden = true;
+        local.classList.remove("show");
+      }
+      postAgent("openzoo-agent-open", { url: src });
+      return true;
+    }
+    if (window.OpenZooAgentHost) {
+      return !!window.OpenZooAgentHost.open(src);
+    }
+    var frame = $("agentFrame");
+    if (!frame) return false;
+    frame.hidden = false;
+    frame.classList.add("show");
+    if (frame.getAttribute("src") !== src) frame.src = src;
+    return true;
+  }
+
+  function applyAgentMode(agent) {
+    document.documentElement.classList.toggle("agent-mode", !!agent);
+    document.body.classList.toggle("agent-mode", !!agent);
+    if ($("modeChat")) $("modeChat").className = "modebtn chat" + (!agent ? " on" : "");
+    if ($("modeAgent")) $("modeAgent").className = "modebtn agent" + (agent ? " on" : "");
+    if ($("modeToggle")) $("modeToggle").classList.toggle("locked", !hasAgentKey());
+    if ($("inp")) $("inp").placeholder = "Message";
+    if (!agent) {
+      setIdeStatus("");
+    }
+  }
+
+  function setThreadMode(mode) {
+    var next = I ? I.normalizeRunMode(mode) : "chat";
+    if (next === "agent" && !hasAgentKey()) {
+      setStatus("Subscribe with Google Play to use Agent.");
+      next = "chat";
+    }
+    var t = ensureThread();
+    t.runMode = next;
+    persist();
+    applyAgentMode(next === "agent");
+    renderChat();
+  }
+
+  function rememberIdeSession(t, sess) {
+    t.ideSession = { id: sess && sess.id || "" };
+    persist();
+    return sess;
+  }
+
+  function openAgentIde(t) {
+    if (!I) return Promise.resolve();
+    if (!hasAgentKey()) {
+      clearAgentFrame();
+      setIdeStatus("Subscribe with Google Play to use Agent.");
+      setStatus("Subscribe with Google Play to use Agent.");
+      return Promise.resolve();
+    }
+    setIdeStatus("starting Agent…");
+    setStatus("starting Agent…");
+    return I.ensureSession({
+      key: currentKey(),
+      id: t && t.ideSession && t.ideSession.id,
+      threadId: t && t.id,
+      name: (t && t.name) || (t && t.id),
+    }).then(function (sess) {
+      rememberIdeSession(t, sess);
+      if (!loadAgentFrame(sess)) {
+        setIdeStatus("cloud Agent is not live yet. Chat still works.");
+        setStatus("cloud Agent is not live yet. Chat still works.");
+        return sess;
+      }
+      setStatus("");
+      return sess;
+    }).catch(function (e) {
+      clearAgentFrame();
+      var msg = I.userVisibleIdeError(e);
+      setIdeStatus(msg);
+      setStatus(msg);
+    });
+  }
+
   function send() {
     var text = $("inp").value.trim();
     var t = ensureThread();
     if ((!text && !(t.items && t.items.length)) || busy) return;
+    var modeCmd = /^\/mode\s+(chat|agent|auto|ask)\b/i.exec(text);
+    if (modeCmd) {
+      $("inp").value = "";
+      refreshSend();
+      setThreadMode(modeCmd[1]);
+      return;
+    }
+    if (threadMode(t) === "agent") {
+      $("inp").value = "";
+      refreshSend();
+      openAgentIde(t);
+      return;
+    }
     busy = true;
     $("inp").value = "";
     refreshSend();
@@ -434,6 +601,13 @@
     renderThreads();
     var thinking = bubble("…", false);
     thinking.innerHTML = "<span class=\"dots\"><span></span><span></span><span></span></span>";
+
+    if (threadMode(t) === "agent") {
+      busy = false;
+      if (thinking && thinking.parentNode) thinking.parentNode.remove();
+      openAgentIde(t);
+      return;
+    }
 
     var spec = raceSpec();
     var rawModel = ($("model") && $("model").value) || t.model || "";
@@ -670,15 +844,31 @@
     var text = $("pasteBox").value;
     if (!text.trim()) return;
     var t = ensureThread();
-    t.items.push({ name: "note.txt", text: text });
     $("pasteBox").value = "";
     $("pasteOverlay").classList.remove("show");
+    if (threadMode(t) === "agent") {
+      setStatus("Agent is cloud code-server + Cline. Attach files inside the IDE.");
+      return;
+    }
+    t.items.push({ name: "note.txt", text: text });
     persist();
     renderAttachChips();
     refreshSend();
     bindThread(t);
   };
   $("pasteClose").onclick = function () { $("pasteOverlay").classList.remove("show"); };
+  if ($("modeChat")) $("modeChat").onclick = function () { setThreadMode("chat"); };
+  if ($("modeAgent")) $("modeAgent").onclick = function () { setThreadMode("agent"); };
+  if ($("agentExit")) $("agentExit").onclick = function () { setThreadMode("chat"); };
+  if ($("agentStop")) {
+    $("agentStop").onclick = function () {
+      var t = active();
+      if (!t || threadMode(t) !== "agent") return;
+      t.ideSession = null;
+      persist();
+      openAgentIde(t);
+    };
+  }
   $("settingsBtn").onclick = openSettings;
   $("settingsClose").onclick = function () { $("settingsOverlay").classList.remove("show"); };
   $("changePlanBtn").onclick = function () { P.signOutBilling(); };
@@ -709,6 +899,29 @@
 
   window.addEventListener("openzoo-billing", function () {
     if ($("planBody")) $("planBody").textContent = planLabel();
+    var t = active();
+    applyAgentMode(threadMode(t) === "agent" && hasAgentKey());
+    if (t && threadMode(t) === "agent" && !hasAgentKey()) {
+      t.runMode = "chat";
+      persist();
+      applyAgentMode(false);
+      clearAgentFrame();
+    } else if (t && threadMode(t) === "agent") {
+      openAgentIde(t);
+    }
+  });
+
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (!data || data.type !== "openzoo-agent-closed") return;
+    var t = active();
+    if (t && threadMode(t) === "agent") {
+      t.runMode = "chat";
+      persist();
+      applyAgentMode(false);
+      clearAgentFrame();
+      renderChat();
+    }
   });
 
   if (!threads.length) newThread();
